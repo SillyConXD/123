@@ -1,0 +1,129 @@
+name: he-path-of-the-samurai
+
+networks:
+  backend:
+
+volumes:
+  pgdata:
+  appdata:
+  csvdata:
+
+services:
+  db:
+    image: postgres:16
+    container_name: iss_db
+    environment:
+      POSTGRES_DB: monolith
+      POSTGRES_USER: monouser
+      POSTGRES_PASSWORD: monopass
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U monouser -d monolith"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    networks:
+      - backend
+    ports:
+      - "5432:5432"
+
+  rust_iss:
+    build:
+      context: ./services/rust-iss
+    container_name: rust_iss
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://monouser:monopass@db:5432/monolith}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      NASA_API_URL: ${NASA_API_URL:-}
+      NASA_API_KEY: ${NASA_API_KEY:-}
+      FETCH_EVERY_SECONDS: ${FETCH_EVERY_SECONDS:-600}
+      WHERE_ISS_URL: ${WHERE_ISS_URL:-https://api.wheretheiss.at/v1/satellites/25544}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+    ports:
+      - "8081:3000"
+
+  php:
+    build:
+      context: ./services/php-web
+    container_name: php_web
+    environment:
+      JWST_HOST: https://api.jwstapi.com
+      JWST_API_KEY: baa96cdf-4a82-45f1-b986-d10a96826442
+      JWST_EMAIL: burnfeniks@yandex.ru
+      JWST_PROGRAM_ID: "2734"
+      ASTRO_APP_ID: "dfc896db-c6f3-4435-b19b-d915c0775b42"
+      ASTRO_APP_SECRET: "3ef3f760f95f606b648496e8826665949f396e7abd3da6d8c63592ee62ab01e68db7aca2aae7a5ff96f7e894b5fd8e4d43034d3653910265b305f4a085d04cc5ae556e74e2aab27fb3084a2985da53bfa0882e189f20df3bf56f3f73a1467a4cec2ea4ec9e2106f4d357ef1f1084ec05"
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_URL: http://localhost:8080
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_DATABASE: monolith
+      DB_USERNAME: monouser
+      DB_PASSWORD: monopass
+    depends_on:
+      db:
+        condition: service_healthy
+      rust_iss:
+        condition: service_started
+    networks:
+      - backend
+    volumes:
+      - appdata:/var/www/html
+      - ./services/php-web/laravel-patches:/opt/laravel-patches:ro
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: web_nginx
+    depends_on:
+      - php
+    volumes:
+      - appdata:/var/www/html:ro
+      - ./services/php-web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - backend
+    ports:
+      - "8080:80"
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis_cache
+    ports:
+      - "6379:6379"
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  pascal_legacy:
+    build:
+      context: ./services/pascal-legacy
+    container_name: pascal_legacy
+    environment:
+      CSV_OUT_DIR: /data/csv
+      GEN_PERIOD_SEC: ${PAS_LEGACY_PERIOD:-300}
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: monouser
+      PGPASSWORD: monopass
+      PGDATABASE: monolith
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - csvdata:/data/csv
+    networks:
+      - backend
